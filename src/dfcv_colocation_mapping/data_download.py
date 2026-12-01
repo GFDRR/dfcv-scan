@@ -1463,7 +1463,7 @@ class DatasetManager:
                 country=self.country,
                 event_date=f"{self.conflict_start_date}|{self.conflict_end_date}",
                 event_date_where="BETWEEN",
-                page=1,
+                cursor=0,
             )
             headers = {
                 "Authorization": f"Bearer {acled_token}",
@@ -1473,7 +1473,6 @@ class DatasetManager:
 
             # Paginate through ACLED API results
             acled_url = self.config["urls"]["acled_url"]
-            len_subdata = -1
             data = []
 
             global_file = self._build_filename(
@@ -1492,20 +1491,44 @@ class DatasetManager:
                 data = data[data["event_date"] <= self.conflict_end_date]
 
             else:
-                # Paginate through ACLED API results
-                while len_subdata != 0:
-                    logging.info(f"Reading ACLED page {params['page']}...")
+                # Paginate through ACLED API results (cursor-based)
+                # Docs: ACLED deprecated offset (page) pagination on 2026-10-27
+                cursor, page_num = 0, 1
+                while cursor is not None:
+                    params["cursor"] = cursor
+                    logging.info(f"Reading ACLED page {page_num}...")
                     response = requests.get(
-                        acled_url, params=params, headers=headers
+                        acled_url, params=params, headers=headers, timeout=120
                     )
                     response.raise_for_status()
+                    body = response.json()
 
-                    subdata = pd.DataFrame(response.json()["data"])
-                    data.append(subdata)
-                    len_subdata = len(subdata)
-                    params["page"] = params["page"] + 1
+                    subdata = pd.DataFrame(body.get("data", []))
+                    if not subdata.empty:
+                        data.append(subdata)
 
-                data = pd.concat(data)
+                    # Next bookmark: JSON body first, header as fallback
+                    next_cursor = body.get(
+                        "next_cursor", response.headers.get("X-Next-Cursor")
+                    )
+                    if next_cursor in ("", "null"):
+                        next_cursor = None
+
+                    # Safety: stop if the cursor does not move forward
+                    if next_cursor is not None and str(next_cursor) == str(cursor):
+                        raise RuntimeError(
+                            "ACLED cursor did not advance; stopping to avoid an infinite loop."
+                        )
+
+                    cursor = next_cursor
+                    page_num += 1
+
+                if not data:
+                    logging.info(
+                        f"{WARNING}WARNING: No ACLED data returned for {self.country}.{RESET}"
+                    )
+                    return
+                data = pd.concat(data, ignore_index=True)
 
             # Convert to GeoDataFrame
             data = gpd.GeoDataFrame(
