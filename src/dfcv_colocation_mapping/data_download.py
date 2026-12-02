@@ -1858,13 +1858,19 @@ class DatasetManager:
 
         # Helper function to determine buffer size based on event type and fatalities
         def _get_buffer_size(event, fatality):
-            if event != "Strategic developments":
-                if (event == "Riots") | (
-                    (event == "Violence against civilians") & (fatality == 0)
-                ):
-                    return 2000
-                return 5000
-            return 0
+            """Buffer radius (m) by ACLED event type — methodology brief Table 5."""
+            fatality = pd.to_numeric(fatality, errors="coerce")
+            if event == "Strategic developments":
+                return 0
+            if event == "Protests":
+                return 1000
+            if event == "Riots":
+                return 2000
+            if event == "Violence against civilians" and (
+                pd.isna(fatality) or fatality == 0
+            ):
+                return 2000
+            return 5000  # Battles, Explosions/Remote violence, VAC with >= 1 fatality
 
         # Create temporary buffered GeoJSON filename
         filename = (
